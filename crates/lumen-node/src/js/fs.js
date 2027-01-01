@@ -91,6 +91,33 @@ function makeDirent(name, kind, parentPath) {
   return new Dirent(name, kind, parentPath);
 }
 
+function isRecursive(options) {
+  const recursive = options?.recursive;
+  if (recursive !== undefined && recursive !== null && typeof recursive !== "boolean") {
+    throw Object.assign(new TypeError('The "options.recursive" property must be of type boolean'), {
+      code: "ERR_INVALID_ARG_TYPE",
+    });
+  }
+  return recursive === true;
+}
+
+// The Dirents of native [name, kind, parent] entries, where `parent` is relative to `path`.
+function direntsOf(entries, path) {
+  const { join } = pathMod();
+  return entries.map(([name, kind, parent]) => makeDirent(name, kind, parent ? join(path, parent) : path));
+}
+
+// What readdir returns for native entries: Dirents, or names relative to `path`.
+function readdirResult(entries, path, options) {
+  if (options?.withFileTypes) return direntsOf(entries, path);
+  const { sep } = pathMod();
+  const binary = encOf(options) === "buffer";
+  return entries.map(([name, , parent]) => {
+    const relative = parent ? parent + sep + name : name;
+    return binary ? Buffer.from(relative, "utf8") : relative;
+  });
+}
+
 const encOf = (options) => (typeof options === "string" ? options : options && options.encoding);
 
 // The mode of a file or directory to create, which may be an octal string. A bad one must
@@ -429,8 +456,9 @@ const nodeFs = {
   },
   readdirSync(path, options) {
     const p = toPath(path);
-    if (options && options.withFileTypes) {
-      return __node.readdirTypes(p, true).map(([name, kind]) => makeDirent(name, kind, p));
+    const recursive = isRecursive(options);
+    if (recursive || options?.withFileTypes) {
+      return readdirResult(__node.readdirTypes(p, true, recursive), p, options);
     }
     const names = __fs_native.readdirSync(p);
     return encOf(options) === "buffer" ? names.map((n) => Buffer.from(n, "utf8")) : names;
@@ -656,10 +684,7 @@ async function asyncStat(op, path, options) {
 }
 async function readdirAsync(path, options) {
   const p = toPath(path);
-  const entries = await pathOp("scandir", p, true);
-  if (options?.withFileTypes) return entries.map(([name, kind]) => makeDirent(name, kind, p));
-  const binary = encOf(options) === "buffer";
-  return entries.map(([name]) => binary ? Buffer.from(name, "utf8") : name);
+  return readdirResult(await pathOp("scandir", p, true, isRecursive(options)), p, options);
 }
 
 // Invoke user callbacks outside promise reactions so thrown errors reach the
@@ -1128,12 +1153,10 @@ class Dir {
     }
   }
 }
-function opendirSyncImpl(path) {
+nodeFs.opendirSync = function (path, options) {
   const p = toPath(path);
-  const entries = __node.readdirTypes(p).map(([name, kind]) => makeDirent(name, kind, p));
-  return new Dir(p, entries);
-}
-nodeFs.opendirSync = function (path, options) { return opendirSyncImpl(path); };
+  return new Dir(p, direntsOf(__node.readdirTypes(p, false, isRecursive(options)), p));
+};
 // ---- openAsBlob ----
 nodeFs.openAsBlob = async function (path, options) {
   try {
@@ -1675,10 +1698,9 @@ const fsPromises = {
     return { __proto__: null, path, remove, [Symbol.asyncDispose]: remove };
   },
   async realpath(path) { return pathOp("realpath", toPath(path)); },
-  async opendir(path) {
+  async opendir(path, options) {
     const p = toPath(path);
-    const entries = await pathOp("scandir", p, false);
-    return new Dir(p, entries.map(([name, kind]) => makeDirent(name, kind, p)));
+    return new Dir(p, direntsOf(await pathOp("scandir", p, false, isRecursive(options)), p));
   },
   glob: (pattern, options) => {
     return (async function* () { for (const m of await globAsync(pattern, options)) yield m; })();

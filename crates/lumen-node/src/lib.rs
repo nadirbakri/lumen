@@ -1291,7 +1291,8 @@ fn copy_file_io(ctx: &mut Ctx, args: &[Value], callback: Option<Value>) -> Resul
     )
 }
 
-/// `readdirTypes(path)` — directory entries as `[name, kind]` pairs for `withFileTypes`.
+/// `readdirTypes(path, sorted, recursive)` — directory entries as `[name, kind, parent]` triples.
+/// `parent` is relative to `path`, and empty for its own entries.
 fn op_readdir_types(ctx: &mut Ctx, _: Value, args: &[Value]) -> Result<Value, Value> {
     readdir_types_io(ctx, args, None)
 }
@@ -1303,38 +1304,63 @@ fn readdir_types_io(
 ) -> Result<Value, Value> {
     let p = arg_path(ctx, args)?;
     let sorted = matches!(args.get(1), Some(Value::Bool(true)));
+    let recursive = matches!(args.get(2), Some(Value::Bool(true)));
     dispatch(
         ctx,
         callback,
         move || {
-            let entries = std::fs::read_dir(&p).map_err(|e| (p, e))?;
+            let root = std::path::PathBuf::from(p);
             let mut items = Vec::new();
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let kind = match entry.file_type() {
-                    Ok(ft) if ft.is_dir() => "dir",
-                    Ok(ft) if ft.is_symlink() => "symlink",
-                    Ok(ft) if ft.is_file() => "file",
-                    _ => "other",
+            // Breadth first, like Node: all entries of a directory come before deeper ones.
+            let mut pending = std::collections::VecDeque::from([std::path::PathBuf::new()]);
+            while let Some(parent) = pending.pop_front() {
+                // Joining an empty path would add a separator to the path in an error.
+                let directory = if parent.as_os_str().is_empty() {
+                    root.clone()
+                } else {
+                    root.join(&parent)
                 };
-                items.push((name, kind));
-            }
-            // Only readdir requests the same Rust string order as lumen-fs.
-            // opendir and glob consume the filesystem's native order.
-            if sorted {
-                items.sort_by(|a, b| a.0.cmp(&b.0));
+                let entries = std::fs::read_dir(&directory)
+                    .map_err(|e| (directory.to_string_lossy().into_owned(), e))?;
+                let mut entries: Vec<_> = entries.flatten().collect();
+                // Only readdir requests the same Rust string order as lumen-fs.
+                // opendir and glob consume the filesystem's native order.
+                if sorted {
+                    entries.sort_by_cached_key(|entry| {
+                        entry.file_name().to_string_lossy().into_owned()
+                    });
+                }
+                for entry in entries {
+                    let kind = match entry.file_type() {
+                        Ok(ft) if ft.is_dir() => "dir",
+                        Ok(ft) if ft.is_symlink() => "symlink",
+                        Ok(ft) if ft.is_file() => "file",
+                        _ => "other",
+                    };
+                    // Node also enters a link to a directory. The link limit of the system ends a
+                    // cycle, because a path with too many links is not a directory.
+                    if recursive && (kind == "dir" || kind == "symlink" && entry.path().is_dir()) {
+                        pending.push_back(parent.join(entry.file_name()));
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    items.push((name, kind, parent.to_string_lossy().into_owned()));
+                }
             }
             Ok(items)
         },
         |ctx, result: Result<_, (String, std::io::Error)>| {
             let items = result.map_err(|(p, e)| fs_error(ctx, "scandir", &p, &e))?;
-            let pairs = items
+            let entries = items
                 .into_iter()
-                .map(|(name, kind)| {
-                    ctx.make_array(vec![Value::from_string(name), Value::str(kind)])
+                .map(|(name, kind, parent)| {
+                    ctx.make_array(vec![
+                        Value::from_string(name),
+                        Value::str(kind),
+                        Value::from_string(parent),
+                    ])
                 })
                 .collect();
-            Ok(ctx.make_array(pairs))
+            Ok(ctx.make_array(entries))
         },
     )
 }
