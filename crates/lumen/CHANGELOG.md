@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2](https://github.com/lucid-softworks/lumen/compare/v0.2.1...v0.2.2) - 2027-01-01
+
+### Maintenance
+
+- clear Rust warnings on ARM64 and x86-64 ([#1680](https://github.com/lucid-softworks/lumen/pull/1680))
+
+### Performance
+
+- *(lumen)* round short toFixed results with exact integer arithmetic ([#1683](https://github.com/lucid-softworks/lumen/pull/1683))
+- *(lumen)* defer object creation for pure numeric array maps ([#1679](https://github.com/lucid-softworks/lumen/pull/1679))
+
 ## [0.2.1](https://github.com/lucid-softworks/lumen/compare/v0.2.0...v0.2.1) - 2027-01-01
 
 ### Fixed
